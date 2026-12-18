@@ -42,9 +42,17 @@ func (l *SourceFileLease) SourceFile() *ast.SourceFile {
 	return l.sourceFile
 }
 
+// NewBorrowedSourceFileLease wraps a caller-owned source file whose lifetime
+// is managed outside any ParseCache. Release is a no-op.
+func NewBorrowedSourceFileLease(sourceFile *ast.SourceFile) *SourceFileLease {
+	return &SourceFileLease{sourceFile: sourceFile}
+}
+
 func (l *SourceFileLease) Release() {
 	l.releaseOnce.Do(func() {
-		l.cache.Deref(l.key)
+		if l.cache != nil {
+			l.cache.Deref(l.key)
+		}
 	})
 }
 

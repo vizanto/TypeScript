@@ -106,6 +106,7 @@ type snapshotData struct {
 	snapshot   *project.Snapshot
 	fileSystem vfs.FS
 	refCount   int
+	borrowed   *borrowedProgram
 
 	openProjects collections.Set[tspath.PathKey]
 	openFiles    collections.Set[tspath.PathKey]
@@ -150,6 +151,12 @@ type projectRegistryData struct {
 
 // getProgram looks up a program from a project handle within this snapshot.
 func (sd *snapshotData) getProgram(projectHandle project.Handle) (*compiler.Program, error) {
+	if loan := sd.borrowed; loan != nil {
+		if projectHandle != BorrowedProjectID {
+			return nil, fmt.Errorf("%w: project %d is not the borrowed program", ErrClientError, projectHandle)
+		}
+		return loan.program, nil
+	}
 	proj, err := sd.getProject(projectHandle)
 	if err != nil {
 		return nil, err
@@ -827,6 +834,7 @@ func (setup checkerSetup) resolveLocation(handle NodeHandle, file *DocumentIdent
 }
 
 // setupChecker resolves snapshot, program, and type checker for a project.
+// For a borrowed program, done does not release the caller's checker.
 // Callers must defer setup.done() to release the checker.
 func (s *Session) setupChecker(ctx context.Context, snapshot SnapshotID, projectHandle project.Handle) (checkerSetup, error) {
 	sd, err := s.getSnapshotData(snapshot)
@@ -839,7 +847,13 @@ func (s *Session) setupChecker(ctx context.Context, snapshot SnapshotID, project
 		return checkerSetup{}, err
 	}
 
-	c, done := program.GetTypeChecker(core.WithCheckerLifetime(ctx, core.CheckerLifetimeAPI))
+	var c *checker.Checker
+	var done func()
+	if loan := sd.borrowed; loan != nil {
+		c, done = loan.checker, func() {}
+	} else {
+		c, done = program.GetTypeChecker(core.WithCheckerLifetime(ctx, core.CheckerLifetimeAPI))
+	}
 	return checkerSetup{
 		sd:        sd,
 		snapshot:  snapshot,
@@ -870,7 +884,24 @@ func (s *Session) setupLanguageService(snapshot *project.Snapshot, program *comp
 }
 
 // HandleRequest implements Handler.
-func (s *Session) HandleRequest(ctx context.Context, method string, params json.Value) (any, error) {
+func (s *Session) HandleRequest(ctx context.Context, method string, params json.Value) (result any, err error) {
+	if s != nil && s.projectSession == nil && s.snapshotHost == nil {
+		if err := s.admitBorrowedQuery(method); err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// Cancellation poisons an upstream Checker. The caller, not this
+		// query, owns the lease and cannot discard it at request completion.
+		request := ctx
+		ctx = context.WithoutCancel(ctx)
+		defer func() {
+			if err == nil && request.Err() != nil {
+				result, err = nil, request.Err()
+			}
+		}()
+	}
 	if s != nil && s.withLocale != nil {
 		ctx = s.withLocale(ctx)
 	}
@@ -1487,6 +1518,17 @@ func (s *Session) HandleNotification(ctx context.Context, method string, params 
 }
 
 func (s *Session) handleInitialize(ctx context.Context) (*InitializeResponse, error) {
+	if s.projectSession == nil && s.snapshotHost == nil {
+		loan, err := s.getSnapshotData(BorrowedSnapshotID)
+		if err != nil {
+			return nil, err
+		}
+		program := loan.borrowed.program
+		return &InitializeResponse{
+			CaseSensitivity:  program.CaseSensitivity(),
+			CurrentDirectory: program.GetCurrentDirectory(),
+		}, nil
+	}
 	return &InitializeResponse{
 		CaseSensitivity:  s.caseSensitivity(),
 		CurrentDirectory: s.currentDirectory(),
@@ -2327,6 +2369,23 @@ func (s *Session) handleGetSymbolOfDeclaration(params *GetSymbolOfDeclarationPar
 // acquireCachedSourceFile holds a reference to the exact ordinary cached AST identified by a
 // descriptor. It never parses; the caller must release the returned lease.
 func (s *Session) acquireCachedSourceFile(descriptor SourceFileDescriptor) (*project.SourceFileLease, error) {
+	if s.snapshotHost == nil {
+		sd, ok := s.snapshots[BorrowedSnapshotID]
+		if !ok || sd.borrowed == nil || sd.borrowed.program == nil {
+			return nil, fmt.Errorf("%w: source file is not available", ErrClientError)
+		}
+		sf := sd.borrowed.program.GetSourceFileByPath(descriptor.Path)
+		if sf == nil {
+			sf = sd.borrowed.program.GetSourceFile(descriptor.FileName)
+		}
+		if sf == nil {
+			return nil, fmt.Errorf("%w: source file is not available", ErrClientError)
+		}
+		if newSourceFileDescriptor(sf) != descriptor {
+			return nil, fmt.Errorf("%w: source file descriptor no longer identifies the cached source file", ErrClientError)
+		}
+		return project.NewBorrowedSourceFileLease(sf), nil
+	}
 	key, err := descriptor.parseCacheKey()
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid source file descriptor: %w", ErrClientError, err)
@@ -5863,7 +5922,9 @@ func (s *Session) Close() {
 		clear(s.snapshots)
 		s.snapshotsMu.Unlock()
 		for _, snapshot := range snapshots {
-			snapshot.Deref()
+			if snapshot != nil {
+				snapshot.Deref()
+			}
 		}
 
 		if s.ownsSnapshotHost {
@@ -5994,6 +6055,28 @@ func (s *Session) handleGetBindDiagnostics(ctx context.Context, params *GetDiagn
 // @gen-proto-nullable
 func (s *Session) handleGetSemanticDiagnostics(ctx context.Context, params *GetDiagnosticsParams) ([]*DiagnosticResponse, error) {
 	ctx = core.WithCheckerLifetime(ctx, core.CheckerLifetimeDiagnostics)
+	sd, err := s.getSnapshotData(params.Snapshot)
+	if err != nil {
+		return nil, err
+	}
+	if loan := sd.borrowed; loan != nil {
+		program, err := sd.getProgram(params.Project)
+		if err != nil {
+			return nil, err
+		}
+		if params.Files != nil {
+			var allDiags []*ast.Diagnostic
+			for _, file := range params.Files {
+				sourceFile, err := s.resolveOptionalSourceFile(program, &file)
+				if err != nil {
+					return nil, err
+				}
+				allDiags = append(allDiags, program.GetBorrowedSemanticDiagnostics(ctx, loan.checker, sourceFile)...)
+			}
+			return NewDiagnosticResponses(allDiags), nil
+		}
+		return NewDiagnosticResponses(program.GetBorrowedSemanticDiagnostics(ctx, loan.checker, nil)), nil
+	}
 	return s.getDiagnostics(ctx, params, (*compiler.Program).GetSemanticDiagnostics)
 }
 
@@ -6050,6 +6133,22 @@ func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetPro
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
 		return nil, err
+	}
+
+	if loan := sd.borrowed; loan != nil {
+		program, err := sd.getProgram(params.Project)
+		if err != nil {
+			return nil, err
+		}
+		if !loan.checkedAll {
+			program.GetBorrowedSemanticDiagnostics(ctx, loan.checker, nil)
+			loan.checkedAll = true
+		}
+		diags := core.Filter(slices.Concat(program.GetConfigFileParsingDiagnostics(),
+			program.GetProgramDiagnostics(), loan.checker.GetGlobalDiagnostics()), func(d *ast.Diagnostic) bool {
+			return d.File() == nil
+		})
+		return NewDiagnosticResponses(compiler.SortAndDeduplicateDiagnostics(diags)), nil
 	}
 
 	proj, err := sd.getProject(params.Project)

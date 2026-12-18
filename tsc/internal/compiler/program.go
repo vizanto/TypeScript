@@ -962,6 +962,19 @@ func (p *Program) GetSemanticDiagnostics(ctx context.Context, sourceFile *ast.So
 	return p.collectCheckerDiagnostics(ctx, sourceFile, p.getSemanticDiagnosticsWithChecker)
 }
 
+// GetBorrowedSemanticDiagnostics shares the normal diagnostics pass without
+// acquiring another checker. The caller owns an exclusive lease of c.
+func (p *Program) GetBorrowedSemanticDiagnostics(ctx context.Context, c *checker.Checker, file *ast.SourceFile) []*ast.Diagnostic {
+	if file != nil {
+		return SortAndDeduplicateDiagnostics(p.getSemanticDiagnosticsWithChecker(ctx, c, file))
+	}
+	var diagnostics []*ast.Diagnostic
+	for _, source := range p.files {
+		diagnostics = append(diagnostics, p.getSemanticDiagnosticsWithChecker(ctx, c, source)...)
+	}
+	return SortAndDeduplicateDiagnostics(diagnostics)
+}
+
 // GetSemanticDiagnosticsForIncremental includes newly discovered globals in each
 // file's cached diagnostics and leaves noEmit filtering to the builder.
 func (p *Program) GetSemanticDiagnosticsForIncremental(ctx context.Context, sourceFiles []*ast.SourceFile) map[*ast.SourceFile][]*ast.Diagnostic {

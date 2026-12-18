@@ -1240,7 +1240,7 @@ type SymbolResponse struct {
 	Reference        SymbolReference         `json:"reference"`
 	Name             string                  `json:"name"`
 	Flags            uint32                  `json:"flags"`
-	CheckFlags       uint32                  `json:"checkFlags,omitzero"`
+	CheckFlags       uint32                  `json:"checkFlags"`
 	Declarations     []NodeHandle            `json:"declarations,omitempty"`
 	ValueDeclaration NodeHandle              `json:"valueDeclaration,omitempty"`
 	Parent           *CompactSymbolReference `json:"parent,omitempty"`
@@ -1529,7 +1529,7 @@ type ConstantValueResponse struct {
 
 type SignatureResponse struct {
 	Id             SignatureID              `json:"id"`
-	Flags          uint32                   `json:"flags,omitzero"`
+	Flags          uint32                   `json:"flags"`
 	Declaration    NodeHandle               `json:"declaration,omitempty"`
 	TypeParameters []TypeID                 `json:"typeParameters,omitempty"`
 	Parameters     []CompactSymbolReference `json:"parameters,omitempty"`
