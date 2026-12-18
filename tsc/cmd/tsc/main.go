@@ -74,6 +74,6 @@ func run(ctx context.Context) int {
 	// The language server and API take heap profiles on demand, so only the
 	// command line can skip sampling.
 	pprof.DisableMemProfiling()
-	result := execute.CommandLine(ctx, newSystem(), args, nil)
+	result := execute.CommandLine(ctx, &batchSys{osSys: newSystem()}, args, nil)
 	return int(result.Status)
 }

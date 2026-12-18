@@ -82,8 +82,9 @@ func (p *ProfileSession) Stop() {
 			if err != nil {
 				panic(err)
 			}
-			// The profile reflects the heap as of the last completed collection,
-			// which can be long before the end of the run.
+			// The profile includes allocations only up to the last completed collection, and batch
+			// compilations may finish without one; two collections publish every sample.
+			runtime.GC()
 			runtime.GC()
 			if err := pprof.Lookup("allocs").WriteTo(memFile, 0); err != nil {
 				panic(err)

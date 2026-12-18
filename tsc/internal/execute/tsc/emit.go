@@ -93,6 +93,8 @@ func EmitFilesAndReportErrors(ctx context.Context, input EmitInput) (result Comp
 	if ctx.Err() != nil {
 		return cancelledCompilation(input.CompileTimes)
 	}
+	batch, _ := input.Sys.(BatchSystem)
+	bound := false
 
 	allDiagnostics := compiler.GetDiagnosticsOfAnyProgram(
 		ctx,
@@ -109,6 +111,10 @@ func EmitFilesAndReportErrors(ctx context.Context, input EmitInput) (result Comp
 			bindStart := input.Sys.Now()
 			diags := input.ProgramLike.GetBindDiagnostics(ctx, file)
 			result.times.bindTime = input.Sys.Now().Sub(bindStart)
+			if batch != nil && !bound {
+				batch.ProgramBound()
+			}
+			bound = true
 			return diags
 		},
 		func(ctx context.Context, file *ast.SourceFile) []*ast.Diagnostic {
@@ -134,6 +140,10 @@ func EmitFilesAndReportErrors(ctx context.Context, input EmitInput) (result Comp
 		return cancelledCompilation(input.CompileTimes)
 	}
 
+	if batch != nil && !bound {
+		// Syntax errors skip binding and checking, but not emit.
+		batch.ProgramBound()
+	}
 	emitResult := &compiler.EmitResult{EmitSkipped: true, Diagnostics: []*ast.Diagnostic{}}
 	if !input.ProgramLike.Options().ListFilesOnly.IsTrue() {
 		emitStart := input.Sys.Now()

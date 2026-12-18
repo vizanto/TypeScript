@@ -34,6 +34,18 @@ type System interface {
 	SinceStart() time.Duration
 }
 
+// BatchSystem is a System that tunes the process for batch (non-watch) compilations, such as the
+// CLI's. Watch sessions and embedded callers keep their runtime policy unchanged.
+type BatchSystem interface {
+	System
+	// BeforeBatchCompilation runs before a batch compilation and returns a function that undoes
+	// its changes.
+	BeforeBatchCompilation() func()
+	// ProgramBound runs once per compiled program, after it is parsed and bound and before it is
+	// checked; when syntax errors skip binding and checking, it runs before emit.
+	ProgramBound()
+}
+
 func newContentMapperLogger(sys System) contentmapper.Logger {
 	if value, _ := sys.GetEnvironmentVariable("TS_CONTENT_MAPPER_DEBUG"); value == "" {
 		return nil
