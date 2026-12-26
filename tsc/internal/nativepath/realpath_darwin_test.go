@@ -64,3 +64,46 @@ func TestRealpathHardlinkedFile(t *testing.T) {
 		assert.NilError(t, err)
 	}
 }
+
+func TestRealpathDarwinPathsAndSymlinks(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	realDir := filepath.Join(tmp, "RealDir")
+	assert.NilError(t, os.MkdirAll(realDir, 0o755))
+	realFile := filepath.Join(realDir, "Sample.ts")
+	assert.NilError(t, os.WriteFile(realFile, []byte("export {};\n"), 0o666))
+
+	linkDir := filepath.Join(tmp, "LinkDir")
+	assert.NilError(t, os.Symlink(realDir, linkDir))
+	linkFile := filepath.Join(tmp, "LinkFile.ts")
+	assert.NilError(t, os.Symlink(realFile, linkFile))
+
+	wantDir, err := filepath.EvalSymlinks(realDir)
+	assert.NilError(t, err)
+	wantFile, err := filepath.EvalSymlinks(realFile)
+	assert.NilError(t, err)
+
+	gotDir, err := Realpath(realDir)
+	assert.NilError(t, err)
+	assert.Equal(t, gotDir, wantDir)
+
+	gotFile, err := Realpath(realFile)
+	assert.NilError(t, err)
+	assert.Equal(t, gotFile, wantFile)
+
+	gotViaLinkDir, err := Realpath(filepath.Join(linkDir, "Sample.ts"))
+	assert.NilError(t, err)
+	assert.Equal(t, gotViaLinkDir, wantFile)
+
+	gotLinkFile, err := Realpath(linkFile)
+	assert.NilError(t, err)
+	assert.Equal(t, gotLinkFile, wantFile)
+
+	gotDotDot, err := Realpath(filepath.Join(linkDir, "..", "RealDir", "Sample.ts"))
+	assert.NilError(t, err)
+	assert.Equal(t, gotDotDot, wantFile)
+
+	_, err = Realpath(filepath.Join(tmp, "missing-file.ts"))
+	assert.Assert(t, os.IsNotExist(err))
+}
